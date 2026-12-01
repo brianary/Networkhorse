@@ -25,49 +25,40 @@ Chain       : System.Security.Cryptography.X509Certificates.X509Chain
 )
 Begin
 {
-	if(!(Get-Command openssl -Type Application -ErrorAction Ignore))
-	{
-		if($IsWindows)
-		{
-			if(Test-Path "$env:SystemRoot\openssl.exe" -Type Leaf)
-			{
-				Set-Alias openssl "$env:SystemRoot\openssl.exe"
-			}
-			else
-			{
-				throw 'Required "openssl" is not installed.'
-			}
-		}
-		else
-		{
-			throw 'Required "openssl" is not installed.'
-		}
-	}
-
 	filter Get-ServerCertificate
 	{
 		[CmdletBinding()] Param(
 		[Parameter(Position=0,Mandatory=$true,ValueFromPipeline=$true)][string] $Server
 		)
-		$name = $Server -replace ':\d+\z'
-		$serverPort = $Server -like '*:*' ? $Server : "${Server}:443"
-		$serialized =  'Q' |openssl s_client -servername $name -connect $serverPort 2>NUL |Out-String
-		$cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (,[Text.Encoding]::UTF8.GetBytes($serialized))
-		$chain = New-Object Security.Cryptography.X509Certificates.X509Chain
-		[void]$chain.Build($cert)
-		$ext = @{}
-		$cert.Extensions |ForEach-Object {$ext.Add($_.Oid.FriendlyName, (New-Object Security.Cryptography.AsnEncodedData $_.Oid, $_.RawData).Format($true).Trim())}
-		return [pscustomobject]@{
-			Server      = $Server
-			Subject     = $cert.Subject
-			AltNames    = $ext.ContainsKey('Subject Alternative Name') ? $ext['Subject Alternative Name'] : $null
-			Issuer      = $cert.Issuer
-			Issued      = $cert.NotBefore
-			Expires     = $cert.NotAfter
-			Thumbprint  = $cert.Thumbprint
-			Certificate = $cert
-			Extensions  = $ext
-			Chain       = $chain
+		Process
+		{
+			$name = $Server -replace ':\d+\z'
+			[int] $port = $Server -like '*:*' ? ($Server -replace '\A.+:') : 443
+			$tcp = New-Object Net.Sockets.TcpClient $name, $port
+			$ssl = New-Object Net.Security.SslStream ($tcp.GetStream())
+			$ssl.AuthenticateAsClient($name)
+			$cert = $ssl.RemoteCertificate
+			$chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+			[void]$chain.Build($cert)
+			$ext = @{}
+			$cert.Extensions |ForEach-Object {$ext.Add($_.Oid.FriendlyName, (New-Object Security.Cryptography.AsnEncodedData $_.Oid, $_.RawData).Format($true).Trim())}
+			return [pscustomobject]@{
+				Server      = $Server
+				Subject     = $cert.Subject
+				AltNames    = $ext.ContainsKey('Subject Alternative Name') ? $ext['Subject Alternative Name'] : $null
+				Issuer      = $cert.Issuer
+				Issued      = $cert.NotBefore
+				Expires     = $cert.NotAfter
+				Thumbprint  = $cert.Thumbprint
+				Certificate = $cert
+				Extensions  = $ext
+				Chain       = $chain
+			}
+		}
+		Clean
+		{
+			${tcp}?.Dispose()
+			${ssl}?.Dispose()
 		}
 	}
 }
